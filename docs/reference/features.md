@@ -144,8 +144,7 @@ API key stored via `/api/settings`.
 
 ## Custom widgets (plugins)
 
-- Upload self-contained HTML widgets through the Admin Panel, or install from the
-  `HearthboardPlugins` GitHub repo. They render in sandboxed iframes, receive the
+- Upload self-contained HTML widgets through the Admin Panel. They render in sandboxed iframes, receive the
   theme via URL params, and can share the app stylesheet.
 - See the dedicated [Custom Widget Development](../guides/custom-widgets.md) guide.
 
@@ -173,7 +172,10 @@ new machine or keep a restorable snapshot.
   (scrypt key derivation + AES-256-GCM). Unencrypted exports contain secrets in
   plain text — the UI warns about this. The passphrase is required at import
   and cannot be recovered.
-- **Import replaces everything** (single SQLite transaction, confirmation
+- **Photo lists:** the list of uploaded photos is exported, but not the files. Picked
+  Google photos are not exported; importing keeps the ones already on this
+  server if their photo source is in the file.
+- **Import replaces everything else** (single SQLite transaction, confirmation
   dialog first). Schema-migration bookkeeping (`SYSTEM_SCHEMA_ID`, …) is
   excluded from exports and preserved on import, so an old backup can't roll
   back the database schema; unknown columns in newer exports are dropped, and

@@ -64,8 +64,8 @@ the system, and the technology choices.
     chores and generates recurring "sticky" chore instances.
   - The **Calendar Sync Service** ([`services/calendarSync.js`](../../server/services/calendarSync.js))
     periodically fetches ICS/CalDAV/Google calendars into a local cache table.
-- **File handling**: uploads (user avatars, photos, custom widgets) are written to
-  `server/uploads/` and `server/widgets/` and served statically.
+- **File handling**: avatars and photos are written to `server/uploads/`, custom
+  widgets to `server/data/widgets/`; both are served statically.
 
 ### Database
 - A single SQLite file at `server/data/tasks.db`.
