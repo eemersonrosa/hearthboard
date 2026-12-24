@@ -225,7 +225,6 @@ export const handlers = [
   http.get('*/api/photo-items', () => json([])),
   http.get('*/api/sounds', () => json([])),
   http.get('*/api/widgets', () => json([])),
-  http.get('*/api/widgets/github', () => json([])),
   http.get('*/api/connections/google/status', () =>
     json({ connected: false, account: null, oauth: { configured: false }, encryption: { configured: false, status: 'missing' } })),
 

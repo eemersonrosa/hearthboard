@@ -179,13 +179,12 @@ superseded by the calendar cache.
 ## Encryption of stored credentials
 
 Sensitive fields (CalDAV passwords, Google tokens) are encrypted with
-**AES-256-CBC** before being written to SQLite:
+**AES-256-GCM** before being written to SQLite:
 
-- Helpers `encryptPassword` / `decryptPassword` live in
-  [`server/index.js`](../../server/index.js); newer connection code uses
-  [`server/utils/encryption.js`](../../server/utils/encryption.js).
-- The key comes from `ENCRYPTION_KEY` (must be a stable 32-byte key). If it is
-  missing/invalid, third-party connections (Google, etc.) are disabled and the
+- All code uses [`server/utils/encryption.js`](../../server/utils/encryption.js).
+  Values in the older AES-256-CBC format are converted at startup.
+- The key comes from `ENCRYPTION_KEY` (32 bytes), or from the generated
+  `server/data/.encryption-key`. If the key is invalid, third-party connections (Google, etc.) are disabled and the
   server logs a warning at startup. See [Configuration](../reference/configuration.md).
 
 ## Backups

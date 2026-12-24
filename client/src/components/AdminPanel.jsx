@@ -255,8 +255,6 @@ const AdminPanel = ({ setWidgetSettings, onPluginsChanged, onTabsChanged }) => {
   const [editingUser, setEditingUser] = useState(null);
   const [newUser, setNewUser] = useState({ username: '', profile_picture: '' });
   const [uploadedWidgets, setUploadedWidgets] = useState([]);
-  const [githubWidgets, setGithubWidgets] = useState([]);
-  const [loadingGithub, setLoadingGithub] = useState(false);
   const [colorPickerAnchor, setColorPickerAnchor] = useState({ key: null, el: null });
   const [deleteUserDialog, setDeleteUserDialog] = useState({ open: false, user: null });
   const [choreModal, setChoreModal] = useState({ open: false, user: null, userChores: [] });
@@ -498,19 +496,6 @@ const AdminPanel = ({ setWidgetSettings, onPluginsChanged, onTabsChanged }) => {
       console.error('Error fetching widget assignments:', error);
       setWidgetAssignments({});
       setPluginAssignments({});
-    }
-  };
-
-  const fetchGithubWidgets = async () => {
-    setLoadingGithub(true);
-    try {
-      const response = await axios.get(`${API_BASE_URL}/api/widgets/github`);
-      setGithubWidgets(Array.isArray(response.data) ? response.data : []);
-    } catch (error) {
-      console.error('Error fetching GitHub widgets:', error);
-      setGithubWidgets([]);
-    } finally {
-      setLoadingGithub(false);
     }
   };
 
@@ -1488,25 +1473,6 @@ const AdminPanel = ({ setWidgetSettings, onPluginsChanged, onTabsChanged }) => {
     }
   };
 
-  const installGithubWidget = async (widget) => {
-    try {
-      setIsLoading(true);
-      await axios.post(`${API_BASE_URL}/api/widgets/github/install`, {
-        download_url: widget.download_url,
-        filename: widget.filename,
-        name: widget.name
-      });
-      fetchUploadedWidgets();
-      if (onPluginsChanged) onPluginsChanged();
-      alert(`Widget "${widget.name}" installed successfully!`);
-    } catch (error) {
-      console.error('Error installing GitHub widget:', error);
-      alert('Failed to install widget. Please try again.');
-    } finally {
-      setIsLoading(false);
-    }
-  };
-
   const openChoreModal = (user) => {
     const userChores = chores.filter(chore => chore.user_id === user.id);
     setChoreModal({ open: true, user, userChores });
@@ -2183,40 +2149,6 @@ const AdminPanel = ({ setWidgetSettings, onPluginsChanged, onTabsChanged }) => {
                             <IconButton onClick={() => deleteWidget(widget.filename)} color="error">
                               <Delete />
                             </IconButton>
-                          </ListItemSecondaryAction>
-                        </ListItem>
-                      ))}
-                    </List>
-                  </Grid>
-
-                  <Grid size={{ xs: 12, md: 6 }}>
-                    <Box sx={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', mb: 2 }}>
-                      <Typography variant="subtitle1">GitHub Widget Repository</Typography>
-                      <Button
-                        onClick={fetchGithubWidgets}
-                        startIcon={loadingGithub ? <CircularProgress size={16} /> : <Refresh />}
-                        disabled={loadingGithub}
-                      >
-                        Refresh
-                      </Button>
-                    </Box>
-
-                    <List sx={{ maxHeight: 400, overflowY: 'auto' }}>
-                      {githubWidgets.map((widget) => (
-                        <ListItem key={widget.path} sx={{ border: '1px solid var(--card-border)', borderRadius: 1, mb: 1 }}>
-                          <ListItemText
-                            primary={widget.name}
-                            secondary={widget.description}
-                          />
-                          <ListItemSecondaryAction>
-                            <Button
-                              onClick={() => installGithubWidget(widget)}
-                              startIcon={<CloudDownload />}
-                              size="small"
-                              variant="outlined"
-                            >
-                              Install
-                            </Button>
                           </ListItemSecondaryAction>
                         </ListItem>
                       ))}

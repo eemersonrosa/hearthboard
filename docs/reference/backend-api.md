@@ -20,7 +20,7 @@ server/
 │   └── appleCalDAV.js        # Apple/CalDAV calendar access
 ├── utils/
 │   └── encryption.js         # AES key management + status (newer code path)
-├── widgets/              # Uploaded custom widget HTML + widgets_registry.json + authoring README
+├── widgets/              # Custom widget authoring README (uploads live in data/widgets/)
 ├── tests/                # node:test suites + runner
 └── data/tasks.db         # SQLite database (created at runtime)
 ```
@@ -94,8 +94,6 @@ segment (the browser's `localStorage` UUID).
 | POST | `/api/widgets/upload` | Upload an HTML widget. |
 | GET | `/api/widgets` | List installed widgets (registry). |
 | DELETE | `/api/widgets/:filename` | Delete a widget. |
-| GET | `/api/widgets/github` | List widgets available in the `HearthboardPlugins` GitHub repo. |
-| POST | `/api/widgets/github/install` | Install a widget from GitHub. |
 | GET | `/widgets/:filename` | Serve a widget's HTML (theme-aware, sandboxed). |
 
 ### Chore notification sounds
@@ -165,7 +163,6 @@ static route.
 | --- | --- | --- |
 | GET/POST | `/api/settings` | Read / write global settings (weather key, weather source, ICS URL). Home Assistant token keys are never returned. |
 | POST | `/api/settings/search` | Look up specific settings. |
-| POST | `/api/test-api-key` | Validate an OpenWeatherMap key. |
 | GET | `/api/proxy` | Generic CORS proxy (used by widgets/integrations). Only hosts in `PROXY_WHITELIST`; redirects are not followed. |
 
 ### Configuration backup

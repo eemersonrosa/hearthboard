@@ -10,10 +10,9 @@ app required.
 
 ## How custom widgets work
 
-- A widget is a single `.html` file uploaded via **Admin Panel → Plugins** (or
-  installed from the `eemersonrosa/hearthboardPlugins` GitHub repo).
-- Uploaded files are stored in `server/widgets/` and tracked in
-  `widgets_registry.json`. They are served at `/widgets/:filename`.
+- A widget is a single `.html` file uploaded via **Admin Panel → Plugins**.
+- Uploaded files are stored in `server/data/widgets/` and tracked in
+  `server/data/widgets_registry.json`, so they survive image updates. They are served at `/widgets/:filename`.
 - On the dashboard, [`PluginWidgetWrapper.jsx`](../../client/src/components/PluginWidgetWrapper.jsx)
   renders the widget in an `<iframe>` with
   `sandbox="allow-scripts allow-same-origin allow-forms allow-popups"`, passing the

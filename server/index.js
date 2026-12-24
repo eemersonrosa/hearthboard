@@ -6,7 +6,7 @@ process.env.TZ = APP_TIMEZONE;
 
 const fastify = require('fastify')({ logger: true });
 const Database = require('better-sqlite3');
-const ical = require('ical-generator');
+const { default: ical } = require('ical-generator');
 const node_ical = require('node-ical');
 const path = require('path');
 const fs = require('fs').promises;
@@ -20,8 +20,23 @@ const axios = require('axios');
 const ICAL = require('ical.js');
 const { CronExpressionParser } = require('cron-parser');
 const cron = require('node-cron');
-// For widget upload and registry
-const widgetRegistryPath = path.join(__dirname, 'widgets_registry.json');
+// Uploaded widgets live in the persisted data volume, so they survive image updates.
+const WIDGETS_DIR = path.join(__dirname, 'data', 'widgets');
+const widgetRegistryPath = path.join(__dirname, 'data', 'widgets_registry.json');
+const LEGACY_WIDGETS_DIR = path.join(__dirname, 'widgets');
+const LEGACY_WIDGET_REGISTRY = path.join(__dirname, 'widgets_registry.json');
+fsSync.mkdirSync(WIDGETS_DIR, { recursive: true }); // must exist before the static route is registered
+
+// Installs run from source kept widgets next to the code; copy them over once.
+function moveLegacyWidgets() {
+  if (fsSync.existsSync(widgetRegistryPath) || !fsSync.existsSync(LEGACY_WIDGET_REGISTRY)) return;
+  const registry = JSON.parse(fsSync.readFileSync(LEGACY_WIDGET_REGISTRY, 'utf-8'))
+    .filter((w) => isPlainFilename(w.filename) && fsSync.existsSync(path.join(LEGACY_WIDGETS_DIR, w.filename)));
+  for (const { filename } of registry) {
+    fsSync.copyFileSync(path.join(LEGACY_WIDGETS_DIR, filename), path.join(WIDGETS_DIR, filename));
+  }
+  fsSync.writeFileSync(widgetRegistryPath, JSON.stringify(registry, null, 2));
+}
 
 // Chore notification sounds: bundled defaults (in the image) seeded into the
 // persisted uploads volume, plus user uploads. Served via the /Uploads/ static root.
@@ -91,11 +106,6 @@ const schemaMigrations = [
 const ALLOWED_SCHEDULE_DURATIONS = new Set(['day-of', 'until-completed', 'once-completed']);
 const SCHEDULE_INTERVAL_REGEX = /^([1-9]\d*)([dwmy])$/;
 
-// GitHub API configuration
-const GITHUB_REPO_OWNER = 'eemersonrosa';
-const GITHUB_REPO_NAME = 'HearthboardPlugins';
-const GITHUB_API_BASE = 'https://api.github.com';
-
 const DEFAULT_HEARTHBOARD_REPOSITORY = 'eemersonrosa/hearthboard';
 const BACKEND_VERSION = (process.env.BACKEND_VERSION || process.env.APP_VERSION || serverPackageJson.version || 'dev').trim();
 const BACKEND_GIT_COMMIT = (process.env.BACKEND_GIT_COMMIT || process.env.GIT_COMMIT || process.env.GITHUB_SHA || '').trim() || null;
@@ -112,11 +122,10 @@ function buildGitHubCommitUrl(repository, commitSha) {
   return `https://github.com/${repository}/commit/${commitSha}`;
 }
 
-function getTodayLocalDateString() {
-  const now = new Date();
-  const year = now.getFullYear();
-  const month = String(now.getMonth() + 1).padStart(2, '0');
-  const day = String(now.getDate()).padStart(2, '0');
+function getLocalDateString(date = new Date()) {
+  const year = date.getFullYear();
+  const month = String(date.getMonth() + 1).padStart(2, '0');
+  const day = String(date.getDate()).padStart(2, '0');
   return `${year}-${month}-${day}`;
 }
 
@@ -238,28 +247,25 @@ function buildDateCrontab(dateObj) {
   return `0 0 ${dayOfMonth} ${month} *`;
 }
 
-// Encryption utilities for calendar credentials
-const ENCRYPTION_KEY = process.env.ENCRYPTION_KEY || 'hearthboard-default-key-change-in-production-32bytes';
-const ENCRYPTION_ALGORITHM = 'aes-256-cbc';
+// Encryption utilities for calendar and photo credentials. New values use the
+// server key (utils/encryption.js). Values containing ':' are the old format,
+// whose fallback key is public; reencryptLegacySecrets() converts them at startup.
+const LEGACY_ENCRYPTION_KEY = process.env.ENCRYPTION_KEY || 'hearthboard-default-key-change-in-production-32bytes';
+const LEGACY_ENCRYPTION_ALGORITHM = 'aes-256-cbc';
 
 function encryptPassword(password) {
-  if (!password) return null;
-  const key = crypto.scryptSync(ENCRYPTION_KEY, 'salt', 32);
-  const iv = crypto.randomBytes(16);
-  const cipher = crypto.createCipheriv(ENCRYPTION_ALGORITHM, key, iv);
-  let encrypted = cipher.update(password, 'utf8', 'hex');
-  encrypted += cipher.final('hex');
-  return iv.toString('hex') + ':' + encrypted;
+  return password ? encryptWithServerKey(password) : null;
 }
 
 function decryptPassword(encryptedPassword) {
   if (!encryptedPassword) return null;
   try {
-    const key = crypto.scryptSync(ENCRYPTION_KEY, 'salt', 32);
+    if (!encryptedPassword.includes(':')) return decryptWithServerKey(encryptedPassword);
+    const key = crypto.scryptSync(LEGACY_ENCRYPTION_KEY, 'salt', 32);
     const parts = encryptedPassword.split(':');
     const iv = Buffer.from(parts[0], 'hex');
     const encrypted = parts[1];
-    const decipher = crypto.createDecipheriv(ENCRYPTION_ALGORITHM, key, iv);
+    const decipher = crypto.createDecipheriv(LEGACY_ENCRYPTION_ALGORITHM, key, iv);
     let decrypted = decipher.update(encrypted, 'hex', 'utf8');
     decrypted += decipher.final('utf8');
     return decrypted;
@@ -267,6 +273,22 @@ function decryptPassword(encryptedPassword) {
     console.error('Error decrypting password:', error);
     return null;
   }
+}
+
+function reencryptLegacySecrets() {
+  if (!isEncryptionConfigured()) return;
+  db.transaction(() => {
+    for (const [table, columns] of [['calendar_sources', ['password']], ['photo_sources', PHOTO_SOURCE_SECRET_COLUMNS]]) {
+      if (!doesTableExist(table)) continue;
+      for (const column of columns) {
+        for (const row of db.prepare(`SELECT id, ${column} AS value FROM ${table} WHERE ${column} LIKE '%:%'`).all()) {
+          const plain = decryptPassword(row.value);
+          // Undecryptable values stay as they are, so the right key can still recover them.
+          if (plain) db.prepare(`UPDATE ${table} SET ${column} = ? WHERE id = ?`).run(encryptPassword(plain), row.id);
+        }
+      }
+    }
+  })();
 }
 
 // No CORS: the client reaches the API same-origin (Nginx in production, the
@@ -344,7 +366,7 @@ fastify.register(require('@fastify/static'), {
 
 // Serve static files for widgets
 fastify.register(require('@fastify/static'), {
-  root: path.join(__dirname, 'widgets'),
+  root: WIDGETS_DIR,
   prefix: '/widgets/',
   decorateReply: false
 });
@@ -355,7 +377,7 @@ fastify.get('/widgets/:filename', async (request, reply) => {
   if (!isPlainFilename(filename)) {
     return reply.status(400).send('Invalid widget filename');
   }
-  const filePath = path.join(__dirname, 'widgets', filename);
+  const filePath = path.join(WIDGETS_DIR, filename);
 
   try {
     let content = await fs.readFile(filePath, 'utf-8');
@@ -386,7 +408,7 @@ fastify.get('/api/test', async (request, reply) => {
   return {
     message: 'Server is working!',
     timestamp: new Date().toISOString(),
-    widgetsDir: path.join(__dirname, 'widgets')
+    widgetsDir: WIDGETS_DIR
   };
 });
 
@@ -576,7 +598,7 @@ fastify.post('/api/widgets/upload', { preHandler: requireAdmin }, async (request
     }
 
     const widgetName = data.filename.replace(/[^a-zA-Z0-9-._]/g, '_');
-    const savePath = path.join(__dirname, 'widgets', widgetName);
+    const savePath = path.join(WIDGETS_DIR, widgetName);
 
     // Save the file
     await fs.writeFile(savePath, await data.toBuffer());
@@ -616,7 +638,7 @@ fastify.delete('/api/widgets/:filename', { preHandler: requireAdmin }, async (re
     return reply.status(400).send({ error: 'Invalid widget filename.' });
   }
   try {
-    const filePath = path.join(__dirname, 'widgets', filename);
+    const filePath = path.join(WIDGETS_DIR, filename);
     await fs.unlink(filePath);
 
     // Update registry
@@ -706,171 +728,6 @@ fastify.delete('/api/sounds/:filename', { preHandler: requireAdmin }, async (req
   }
 });
 
-// Endpoint: List available widgets from GitHub repository
-fastify.get('/api/widgets/github', async (request, reply) => {
-  try {
-    console.log('Fetching widgets from GitHub repository...');
-
-    // Get repository contents
-    const repoUrl = `${GITHUB_API_BASE}/repos/${GITHUB_REPO_OWNER}/${GITHUB_REPO_NAME}/contents`;
-    const response = await axios.get(repoUrl, {
-      headers: {
-        'Accept': 'application/vnd.github.v3+json',
-        'User-Agent': 'Hearthboard-Server/1.0'
-      },
-      timeout: 10000
-    });
-
-    // Filter for HTML files and directories
-    const items = response.data.filter(item =>
-      item.type === 'file' && item.name.endsWith('.html') ||
-      item.type === 'dir'
-    );
-
-    const widgets = [];
-
-    for (const item of items) {
-      if (item.type === 'file' && item.name.endsWith('.html')) {
-        // Direct HTML file in root
-        widgets.push({
-          name: item.name.replace('.html', ''),
-          filename: item.name,
-          description: `Widget: ${item.name.replace('.html', '')}`,
-          download_url: item.download_url,
-          path: item.path,
-          size: item.size,
-          type: 'file'
-        });
-      } else if (item.type === 'dir') {
-        // Check if directory contains HTML files
-        try {
-          const dirUrl = `${GITHUB_API_BASE}/repos/${GITHUB_REPO_OWNER}/${GITHUB_REPO_NAME}/contents/${item.path}`;
-          const dirResponse = await axios.get(dirUrl, {
-            headers: {
-              'Accept': 'application/vnd.github.v3+json',
-              'User-Agent': 'Hearthboard-Server/1.0'
-            },
-            timeout: 5000
-          });
-
-          const htmlFiles = dirResponse.data.filter(file =>
-            file.type === 'file' && file.name.endsWith('.html')
-          );
-
-          for (const htmlFile of htmlFiles) {
-            widgets.push({
-              name: `${item.name}/${htmlFile.name.replace('.html', '')}`,
-              filename: htmlFile.name,
-              description: `Widget from ${item.name} folder`,
-              download_url: htmlFile.download_url,
-              path: htmlFile.path,
-              size: htmlFile.size,
-              type: 'file',
-              folder: item.name
-            });
-          }
-        } catch (dirError) {
-          console.warn(`Could not read directory ${item.name}:`, dirError.message);
-        }
-      }
-    }
-
-    console.log(`Found ${widgets.length} widgets in GitHub repository`);
-    return widgets;
-
-  } catch (error) {
-    console.error('Error fetching GitHub widgets:', error);
-    if (error.response) {
-      return reply.status(error.response.status).send({
-        error: `GitHub API error: ${error.response.status} ${error.response.statusText}`,
-        details: error.response.data
-      });
-    }
-    return reply.status(500).send({
-      error: 'Failed to fetch widgets from GitHub repository',
-      details: error.message
-    });
-  }
-});
-
-// Endpoint: Install a widget from GitHub repository
-fastify.post('/api/widgets/github/install', { preHandler: requireAdmin }, async (request, reply) => {
-  try {
-    const { download_url, filename, name } = request.body;
-
-    if (!download_url || !filename) {
-      return reply.status(400).send({ error: 'download_url and filename are required' });
-    }
-    let downloadHost;
-    try {
-      downloadHost = new URL(download_url);
-    } catch {
-      return reply.status(400).send({ error: 'download_url is not a valid URL' });
-    }
-    if (downloadHost.protocol !== 'https:' || downloadHost.hostname !== 'raw.githubusercontent.com') {
-      return reply.status(400).send({ error: 'Widgets can only be installed from raw.githubusercontent.com' });
-    }
-    if (!/\.html$/i.test(filename)) {
-      return reply.status(400).send({ error: 'Only HTML widget files can be installed' });
-    }
-
-    console.log(`Installing widget ${filename} from GitHub...`);
-
-    // Download the widget file
-    const response = await axios.get(download_url, {
-      headers: {
-        'Accept': 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
-        'User-Agent': 'Hearthboard-Server/1.0'
-      },
-      timeout: 15000,
-      maxRedirects: 0,
-      responseType: 'text',
-    });
-
-    // Sanitize filename
-    const sanitizedFilename = filename.replace(/[^a-zA-Z0-9-._]/g, '_');
-    const savePath = path.join(__dirname, 'widgets', sanitizedFilename);
-
-    // Save the widget file
-    await fs.writeFile(savePath, response.data, 'utf-8');
-
-    // Update registry
-    const registry = await loadWidgetRegistry();
-    const existingWidget = registry.find(w => w.filename === sanitizedFilename);
-
-    if (!existingWidget) {
-      registry.push({
-        name: name || sanitizedFilename.replace('.html', ''),
-        filename: sanitizedFilename,
-        uploadedAt: new Date().toISOString(),
-        source: 'github',
-        originalUrl: download_url
-      });
-      await saveWidgetRegistry(registry);
-    }
-
-    console.log(`Successfully installed widget: ${sanitizedFilename}`);
-    return {
-      success: true,
-      message: 'Widget installed successfully!',
-      widget: sanitizedFilename
-    };
-
-  } catch (error) {
-    console.error('Error installing GitHub widget:', error);
-    if (error.response) {
-      return reply.status(error.response.status).send({
-        error: `Failed to download widget: ${error.response.status} ${error.response.statusText}`,
-        details: error.response.data
-      });
-    }
-    return reply.status(500).send({
-      error: 'Failed to install widget from GitHub',
-      details: error.message
-    });
-  }
-});
-
 // Initialize database
 const dbPath = process.env.DB_PATH
   ? path.resolve(process.env.DB_PATH)
@@ -883,7 +740,7 @@ async function ConnectOrCreateDb() {
     await fs.mkdir(path.dirname(dbPath), { recursive: true });
     await fs.chmod(path.dirname(dbPath), 0o777);
 
-    const newDb = new Database(dbPath, { verbose: console.log });
+    const newDb = new Database(dbPath);
     newDb.pragma('foreign_keys = ON');
     return newDb;
   } catch (error) {
@@ -946,7 +803,7 @@ async function dailyBackgroundProcessing() {
   try {
     console.log('=== Starting daily background processing ===');
     let results = {};
-    const today = getTodayLocalDateString();
+    const today = getLocalDateString();
 
     // We want to delete schedules that are completed and will never run again to avoid clutter
     const schedulesToPrune = db.prepare(`
@@ -1064,7 +921,7 @@ async function dailyBackgroundProcessing() {
       let next = null;
       try {
         const cronInterval = CronExpressionParser.parse(schedule.crontab, options);
-        next = cronInterval.next().toISOString().split('T')[0];
+        next = getLocalDateString(cronInterval.next().toDate());
       } catch (parseError) {
         console.warn(`Skipping sticky schedule ${schedule.id} due to invalid crontab: ${schedule.crontab}`);
         continue;
@@ -2172,7 +2029,6 @@ fastify.get('/api/settings', async (request, reply) => {
       acc[row.key] = deserializeSettingValue(row.value);
       return acc;
     }, {});
-    console.log('Processed settings object:', settings);
     return settings;
   } catch (error) {
     console.error('Error fetching settings:', error);
@@ -2200,7 +2056,6 @@ fastify.post('/api/settings/search', async (request, reply) => {
       acc[row.key] = deserializeSettingValue(row.value);
       return acc;
     }, {});
-    console.log('Processed settings object:', settings);
     return settings;
   } catch (error) {
     console.error('Error fetching settings:', error);
@@ -2257,6 +2112,7 @@ const CONFIG_EXPORT_TABLES = [
   'calendar_sources',
   'calendar_sync_status',
   'photo_sources',
+  'hearthboard_photos',
   'settings',
 ];
 
@@ -2400,8 +2256,21 @@ fastify.post('/api/config/import', { bodyLimit: 25 * 1024 * 1024, preHandler: re
     return reply.status(400).send({ error: 'The export file contains no configuration data.' });
   }
 
+  if ((data.hearthboard_photos || []).some((row) => !isPlainFilename(row?.filename))) {
+    return reply.status(400).send({ error: 'The export file contains an invalid photo filename.' });
+  }
+
   try {
     const importAll = db.transaction(() => {
+      // Deleting photo_sources also deletes these rows. Keep them when the file
+      // has none: older exports lack uploaded photos, and picked Google photos are
+      // never exported because their rows hold paths on this server.
+      const photoRowsToKeep = ['google_picked_media', 'hearthboard_photos']
+        .filter((table) => doesTableExist(table) && !(table === 'hearthboard_photos' && Array.isArray(data[table])))
+        .flatMap((table) => db.prepare(
+          `SELECT p.*, s.type AS source_type FROM ${table} p JOIN photo_sources s ON s.id = p.source_id`
+        ).all().map(({ source_type, ...row }) => ({ table, source_type, row })));
+
       // Cached calendar events are rebuilt by the next sync; clear them before
       // their parent sources are replaced.
       if (doesTableExist('calendar_events_cache')) {
@@ -2448,6 +2317,12 @@ fastify.post('/api/config/import', { bodyLimit: 25 * 1024 * 1024, preHandler: re
             .run(...usableColumns.map((column) => toSqliteValue(rowCopy[column])));
           counts[table] += 1;
         }
+      }
+      for (const { table, source_type, row } of photoRowsToKeep) {
+        if (!db.prepare('SELECT 1 FROM photo_sources WHERE id = ? AND type = ?').get(row.source_id, source_type)) continue;
+        const columns = Object.keys(row);
+        db.prepare(`INSERT INTO ${table} (${columns.join(', ')}) VALUES (${columns.map(() => '?').join(', ')})`)
+          .run(...Object.values(row));
       }
       db.prepare('UPDATE devices SET updateTime = CURRENT_TIMESTAMP').run();
       return counts;
@@ -2950,35 +2825,6 @@ fastify.patch('/api/devices/:deviceName/widget-assignments/layout/bulk', async (
   } catch (error) {
     console.error('Error updating widget layouts:', error);
     reply.status(500).send({ error: 'Failed to update widget layouts' });
-  }
-});
-
-// DEBUG: Specific endpoint to test API key saving
-fastify.post('/api/test-api-key', async (request, reply) => {
-  const { apiKey } = request.body;
-  console.log('=== TESTING API KEY SAVE ===');
-  console.log('Received API key:', apiKey);
-  console.log('API key type:', typeof apiKey);
-  console.log('API key length:', apiKey ? apiKey.length : 'null/undefined');
-
-  try {
-    // Test direct database insertion
-    const stmt = db.prepare('INSERT OR REPLACE INTO settings (key, value) VALUES (?, ?)');
-    const result = stmt.run('WEATHER_API_KEY', apiKey);
-    console.log('Direct insert result:', result);
-
-    // Verify it was saved
-    const verification = db.prepare('SELECT key, value FROM settings WHERE key = ?').get('WEATHER_API_KEY');
-    console.log('Verification result:', verification);
-
-    return {
-      success: true,
-      message: 'API key test completed',
-      saved: verification
-    };
-  } catch (error) {
-    console.error('Test API key save error:', error);
-    return reply.status(500).send({ error: error.message });
   }
 });
 
@@ -3817,6 +3663,10 @@ fastify.patch('/api/photo-sources/:id', async (request, reply) => {
 fastify.delete('/api/photo-sources/:id', async (request, reply) => {
   const { id } = request.params;
   try {
+    // The id becomes a folder name below, so it must be a real source id first.
+    if (!/^\d+$/.test(id) || !db.prepare('SELECT 1 FROM photo_sources WHERE id = ?').get(id)) {
+      return reply.status(404).send({ error: 'Photo source not found' });
+    }
     const picked = db.prepare('SELECT local_path FROM google_picked_media WHERE source_id = ?').all(id);
     for (const p of picked) googlePhotosPicker.removeLocalFile(p.local_path);
     db.prepare('DELETE FROM google_picked_media WHERE source_id = ?').run(id);
@@ -3826,10 +3676,7 @@ fastify.delete('/api/photo-sources/:id', async (request, reply) => {
     db.prepare('DELETE FROM hearthboard_photos WHERE source_id = ?').run(id);
 
     const stmt = db.prepare('DELETE FROM photo_sources WHERE id = ?');
-    const info = stmt.run(id);
-    if (info.changes === 0) {
-      return reply.status(404).send({ error: 'Photo source not found' });
-    }
+    stmt.run(id);
     immichDailySamples.delete(Number(id));
     return { success: true, message: 'Photo source deleted successfully' };
   } catch (error) {
@@ -4524,6 +4371,8 @@ const start = async () => {
     }
     const currentSchemaId = getCurrentSchemaVersion();
     await applySchemaMigrations(currentSchemaId);
+    reencryptLegacySecrets();
+    moveLegacyWidgets();
 
     if (process.env.HEARTHBOARD_DISABLE_BACKGROUND_JOBS !== '1') {
       startNightlyCronJob(); // Start the nightly chore pruning job

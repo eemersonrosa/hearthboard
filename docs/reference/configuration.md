@@ -12,7 +12,7 @@ database). This page covers both.
 | `PORT` | `5000` | Port Fastify listens on. |
 | `TZ` | `America/New_York` | IANA timezone. Drives the nightly cron job and date math. Set this to your local zone. |
 | `DB_PATH` | `server/data/tasks.db` | Override the SQLite file location. |
-| `ENCRYPTION_KEY` | _(insecure fallback)_ | 32-byte key used to encrypt stored third-party credentials/tokens. **Set a stable value in production.** Generate with `openssl rand -base64 32`. Changing it invalidates previously stored secrets. |
+| `ENCRYPTION_KEY` | generated in `server/data/.encryption-key` | 32-byte key used to encrypt stored third-party credentials/tokens. Must be 32 bytes: generate with `openssl rand -base64 32`. Changing it invalidates previously stored secrets. |
 | `NODE_ENV` | — | `production` / `development`. |
 | `HEARTHBOARD_DISABLE_BACKGROUND_JOBS` | `0` | Set to `1` to disable the nightly chore-pruning cron (useful in tests). |
 | `HEARTHBOARD_DISABLE_CALENDAR_SYNC` | `0` | Set to `1` to disable the calendar sync service. |
@@ -60,7 +60,7 @@ Open with the gear (⚙️) icon. These persist server-side (global settings in 
 | **Calendar** | ICS/CalDAV/Google sources, colors, sync intervals | `calendar_sources`, `calendar_sync_status` |
 | **Photos** | Immich/Google/upload sources | `photo_sources`, media tables |
 | **Connections** | Google OAuth linking | `google_accounts` |
-| **Plugins** | Upload/install/enable custom widgets | `server/widgets/`, `widgets_registry.json`, per-device plugin settings |
+| **Plugins** | Upload/install/enable custom widgets | `server/data/widgets/`, `server/data/widgets_registry.json`, per-device plugin settings |
 | **Interface** | Theme mode, gradients, interface colors, screensaver | `localStorage` + `device_settings_json` |
 | **Security** | Admin PIN | `admin_pin` |
 | **Backup** | Export/import the entire configuration as one file, optionally passphrase-encrypted — see [Features → Configuration backup](features.md#configuration-backup-export--import) | all config tables |

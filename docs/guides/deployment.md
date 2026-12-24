@@ -99,8 +99,8 @@ Docker network.
 ## Data & backups
 
 Back up the two bind-mounted directories:
-- `./hearthboard/data/` — SQLite database (`tasks.db`, `.encryption-key`).
-- `./hearthboard/uploads/` — user avatars, uploaded photos, and custom widgets.
+- `./hearthboard/data/` — SQLite database (`tasks.db`), `.encryption-key`, and custom widgets.
+- `./hearthboard/uploads/` — user avatars and uploaded photos.
 
 ## Migrating to a new host
 
